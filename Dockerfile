@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # MoinMoin 1.9 on Debian 13 with a self-built Python 2.7 (ActiveState fork,
-# no ssl module), Xapian 1.4 Python 2 bindings and gunicorn.
+# linked against Debian's OpenSSL 3), Xapian 1.4 Python 2 bindings and gunicorn.
 #
 #   docker build -t moin19 .
 #   docker run --rm -p 8000:8000 -v /srv/wiki:/srv/wiki moin19
@@ -41,17 +41,15 @@ RUN python3 /fetch/fetch_sources.py --out /dist \
  && cp /fetch/requirements-py2.txt /dist/
 
 # ---------------------------------------------------------------------------
-# 2. build: offline, deliberately WITHOUT libssl-dev so Python builds no _ssl
-#    and uses its built-in md5/sha1/sha256/sha512 implementations.
+# 2. build: offline. Python links against Debian's OpenSSL 3 (libssl-dev here,
+#    libssl3t64 at runtime), so _ssl and _hashlib come from the system library.
 # ---------------------------------------------------------------------------
 FROM ${DEBIAN} AS build
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      build-essential xz-utils zlib1g-dev libbz2-dev uuid-dev \
- && rm -rf /var/lib/apt/lists/* \
- && if dpkg -s libssl-dev >/dev/null 2>&1; then \
-      echo "libssl-dev is installed; Python would pick up OpenSSL" >&2; exit 1; fi
+      build-essential xz-utils zlib1g-dev libbz2-dev uuid-dev libssl-dev \
+ && rm -rf /var/lib/apt/lists/*
 
 COPY --from=fetch /dist /dist
 ENV PREFIX=/opt/python2.7 \
@@ -60,39 +58,31 @@ ENV PREFIX=/opt/python2.7 \
 
 # --- Python 2.7 -------------------------------------------------------------
 # GCC 14 turns some old-C warnings into errors; downgrade them for this tree.
-# Without OpenSSL, hashlib needs Python's own md5/sha1/sha2 modules. Request
-# them via Setup.local so make builds them unconditionally (and fails loudly
-# if they don't compile) instead of leaving it to setup.py's detection.
-# They are built in statically: under *shared*, makesetup names the files
-# Modules/_md5module.so etc., which neither import as _md5 nor get installed,
-# while setup.py skips them because Setup lists them.
+# The ActiveState fork's setup.py looks for OpenSSL only under
+# $AS_DEPENDENCIES_DIR/usr/{include,lib} (their bundled build), never in the
+# system dirs. Point it at Debian's headers and multiarch libdir via symlinks.
 WORKDIR /build/python
 RUN tar xf /dist/python2.tar.gz --strip-components=1 \
- && printf '%s\n' \
-      '_md5 md5module.c md5.c' \
-      '_sha shamodule.c' \
-      '_sha256 sha256module.c' \
-      '_sha512 sha512module.c' > Modules/Setup.local \
+ && mkdir -p /build/ssl-deps/usr \
+ && ln -s /usr/include /build/ssl-deps/usr/include \
+ && ln -s "/usr/lib/$(gcc -print-multiarch)" /build/ssl-deps/usr/lib \
  && ./configure --prefix="$PREFIX" --enable-shared --enable-unicode=ucs4 \
       --with-ensurepip=install \
       LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
       CFLAGS="-std=gnu11 -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion" \
+ && export AS_DEPENDENCIES_DIR=/build/ssl-deps \
  && make -j"$(nproc)" \
- && LD_LIBRARY_PATH=. ./python -c 'import _md5, _sha, _sha256, _sha512, hashlib; hashlib.sha256("x").hexdigest(); hashlib.sha512("x").hexdigest(); print "builtin hashes ok"' \
+ && LD_LIBRARY_PATH=. ./python -c 'import _ssl, _hashlib' \
  && make install
 
 RUN "$PREFIX/bin/python" - <<'EOF'
-import hashlib, zlib, bz2
-for h in ('md5', 'sha1', 'sha256', 'sha512'):
+import hashlib, zlib, bz2, ssl, _hashlib, sys
+for h in ('md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512'):
     getattr(hashlib, h)('x').hexdigest()
-try:
-    import _ssl
-except ImportError:
-    pass
-else:
-    raise SystemExit('_ssl was built, but this image is meant to have no OpenSSL')
-import sys
+assert ssl.HAS_SNI and ssl.HAS_TLSv1_3, 'ssl lacks SNI or TLS 1.3'
+ssl.create_default_context()
 print 'python ok:', sys.version.replace('\n', ' ')
+print 'ssl:', ssl.OPENSSL_VERSION
 EOF
 RUN "$PREFIX/bin/pip" --version
 
@@ -133,6 +123,7 @@ FROM ${DEBIAN}
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends zlib1g libbz2-1.0 libuuid1 libstdc++6 \
+      libssl3t64 ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /srv/wiki --shell /usr/sbin/nologin wiki
 
