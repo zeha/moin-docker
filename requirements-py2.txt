@@ -1,0 +1,12 @@
+# Python 2.7 packages, pinned to what the Debian 10 install has where it matters.
+# Fetched as sdists from PyPI by fetch_sources.py (hash-checked), installed offline.
+moin==1.9.11
+Werkzeug==0.14.1
+Pygments==2.3.1
+passlib==1.7.1
+parsedatetime==2.4
+# parsedatetime 2.4 depends on future
+future==0.16.0
+docutils==0.14
+# last gunicorn release with Python 2 support
+gunicorn==19.10.0
