@@ -61,13 +61,22 @@ ENV PREFIX=/opt/python2.7 \
 
 # --- Python 2.7 -------------------------------------------------------------
 # GCC 14 turns some old-C warnings into errors; downgrade them for this tree.
+# Without OpenSSL, hashlib needs Python's own md5/sha1/sha2 modules. Request
+# them via Setup.local so make builds them unconditionally (and fails loudly
+# if they don't compile) instead of leaving it to setup.py's detection.
 WORKDIR /build/python
 RUN tar xf /dist/python2.tar.gz --strip-components=1 \
+ && printf '%s\n' '*shared*' \
+      '_md5 md5module.c md5.c' \
+      '_sha shamodule.c' \
+      '_sha256 sha256module.c' \
+      '_sha512 sha512module.c' > Modules/Setup.local \
  && ./configure --prefix="$PREFIX" --enable-shared --enable-unicode=ucs4 \
       --with-ensurepip=install \
       LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
       CFLAGS="-std=gnu11 -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion" \
  && make -j"$(nproc)" \
+ && LD_LIBRARY_PATH=. ./python -c 'import _md5, _sha, _sha256, _sha512, hashlib; hashlib.sha256("x").hexdigest(); hashlib.sha512("x").hexdigest(); print "builtin hashes ok"' \
  && make install
 
 RUN "$PREFIX/bin/python" - <<'EOF'
