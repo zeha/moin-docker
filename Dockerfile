@@ -46,10 +46,9 @@ RUN python3 /fetch/fetch_sources.py --out /dist \
 # ---------------------------------------------------------------------------
 FROM ${DEBIAN} AS build
 
-# python3-sphinx is only needed for xapian-bindings' configure check (see below)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      build-essential xz-utils zlib1g-dev libbz2-dev uuid-dev python3-sphinx \
+      build-essential xz-utils zlib1g-dev libbz2-dev uuid-dev \
  && rm -rf /var/lib/apt/lists/* \
  && if dpkg -s libssl-dev >/dev/null 2>&1; then \
       echo "libssl-dev is installed; Python would pick up OpenSSL" >&2; exit 1; fi
@@ -64,9 +63,12 @@ ENV PREFIX=/opt/python2.7 \
 # Without OpenSSL, hashlib needs Python's own md5/sha1/sha2 modules. Request
 # them via Setup.local so make builds them unconditionally (and fails loudly
 # if they don't compile) instead of leaving it to setup.py's detection.
+# They are built in statically: under *shared*, makesetup names the files
+# Modules/_md5module.so etc., which neither import as _md5 nor get installed,
+# while setup.py skips them because Setup lists them.
 WORKDIR /build/python
 RUN tar xf /dist/python2.tar.gz --strip-components=1 \
- && printf '%s\n' '*shared*' \
+ && printf '%s\n' \
       '_md5 md5module.c md5.c' \
       '_sha shamodule.c' \
       '_sha256 sha256module.c' \
@@ -101,19 +103,22 @@ RUN tar xf /dist/xapian-core.tar.xz --strip-components=1 \
  && make -j"$(nproc)" \
  && make install
 
-# configure insists on importing sphinx with the target Python (2.7). The docs
-# ship prebuilt, so check with Debian's python3-sphinx instead (same approach
-# as Fedora's xapian-bindings package).
+# The Python 2 bindings want Sphinx under Python 2.7: configure checks for
+# sphinx.main() and make builds the HTML docs unconditionally (they are not
+# shipped prebuilt). Nobody needs those docs in this image, so skip the
+# configure check, build with an empty sphinxdocs target, and give
+# install-data-local an empty docs/html to copy.
 WORKDIR /build/xapian-bindings
 RUN tar xf /dist/xapian-bindings.tar.xz --strip-components=1 \
- && if grep -q "\$PYTHON2 -c 'import sphinx" configure; then \
-      sed -i "s/\$PYTHON2 -c 'import sphinx/python3 -c 'import sphinx/" configure; fi \
+ && grep -qF "\$PYTHON2 -c 'import sphinx;print(repr(sphinx.main))'" configure \
+ && sed -i "s/\$PYTHON2 -c 'import sphinx;print(repr(sphinx.main))'/true/" configure \
  && ./configure --with-python \
       PYTHON2="$PREFIX/bin/python" \
       XAPIAN_CONFIG="$PREFIX/bin/xapian-config" \
       LDFLAGS="-Wl,-rpath,$PREFIX/lib" \
- && make -j"$(nproc)" \
- && make install \
+ && mkdir -p python/docs/html \
+ && make -j"$(nproc)" sphinxdocs= \
+ && make install sphinxdocs= \
  && "$PREFIX/bin/python" -c 'import xapian; print "xapian", xapian.version_string()'
 
 # --- Moin + PyPI dependencies (offline, hash-checked in the fetch stage) ----

@@ -18,3 +18,5 @@ class Config(multiconfig.DefaultConfig):
 
     superuser = []
     surge_action_limits = None  # the smoke test hits the wiki in quick succession
+    # Moin 1.9.11 defaults to All:read; the smoke test edits anonymously.
+    acl_rights_default = u"Trusted:read,write,delete,revert Known:read,write,delete,revert All:read,write"

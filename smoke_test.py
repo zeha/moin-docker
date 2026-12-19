@@ -47,6 +47,17 @@ def make_page(name, text):
 
 
 def main():
+    try:
+        run_checks()
+    except Exception as e:
+        check(False, 'unexpected %s: %s' % (type(e).__name__, e))
+    if failures:
+        print('\n%d check(s) failed' % len(failures))
+        sys.exit(1)
+    print('\nall checks passed')
+
+
+def run_checks():
     import xapian
     check(True, 'import xapian (%s)' % xapian.version_string())
 
@@ -55,8 +66,10 @@ def main():
 
     moin = [os.path.join(PREFIX, 'bin', 'moin'), '--config-dir=' + WIKI,
             '--wiki-url=http://127.0.0.1/']
-    rc = subprocess.call(moin + ['index', 'build', '--mode=add'])
-    check(rc == 0, 'moin index build --mode=add (exit %d)' % rc)
+    # Moin 1.9's "index build --mode=add/update" only sets the mode and never
+    # indexes anything; "rebuild" builds index.new and moves it into place.
+    rc = subprocess.call(moin + ['index', 'build', '--mode=rebuild'])
+    check(rc == 0, 'moin index build --mode=rebuild (exit %d)' % rc)
     idx = os.path.join(WIKI, 'data', 'cache', 'xapian')
     nfiles = sum(len(f) for _, _, f in os.walk(idx)) if os.path.isdir(idx) else 0
     check(nfiles > 0, 'xapian index files in %s (%d)' % (idx, nfiles))
@@ -73,14 +86,17 @@ def main():
             except socket.error:
                 time.sleep(0.5)
         else:
-            check(False, 'gunicorn listening on port %d' % PORT)
+            check(False, 'gunicorn listening on port %d (exit status %r)'
+                  % (PORT, gunicorn.poll()))
             return
 
         code, body = get('/SmokeTest')
         check(code == 200 and MARKER in body, 'GET /SmokeTest -> %d, page content rendered' % code)
 
-        code, _ = get('/HelpContents')
-        check(code == 200, 'GET /HelpContents (underlay) -> %d' % code)
+        # Moin 1.9's underlay ships only LanguageSetup and BadContent; the help
+        # pages come as language packs that LanguageSetup installs.
+        code, _ = get('/LanguageSetup')
+        check(code == 200, 'GET /LanguageSetup (underlay) -> %d' % code)
 
         m = re.search(r'(/moin_static[0-9]*/[^"\']+\.css)', body)
         if m:
@@ -99,13 +115,9 @@ def main():
         code, body = get('/SmokeTest?action=edit')
         check(code == 200 and '<textarea' in body, 'edit action uses the text editor -> %d' % code)
     finally:
-        gunicorn.terminate()
+        if gunicorn.poll() is None:
+            gunicorn.terminate()
         gunicorn.wait()
-
-    if failures:
-        print('\n%d check(s) failed' % len(failures))
-        sys.exit(1)
-    print('\nall checks passed')
 
 
 if __name__ == '__main__':
